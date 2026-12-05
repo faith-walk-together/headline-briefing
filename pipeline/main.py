@@ -61,7 +61,7 @@ RSS_FEEDS = [
     {"category": "세계", "outlet": "CNN", "url": "https://news.google.com/rss/search?q=world+source:%22CNN%22+when:1d&hl=en-US&gl=US&ceid=US:en", "limit": 4}
 ]
 
-# 2. 주식·마켓 탭 전용 RSS 피드 (직전 12시간 호재/악재 큐레이션 대상 - 총 20종)
+# 2. 주식·마켓 탭 전용 RSS 피드 (평일 06:00 집계: 화~금 24시간 / 월요일 금~일 72시간 - 총 20종)
 STOCK_RSS_FEEDS = [
     {"category": "국내증시", "outlet": "한국경제", "url": "https://news.google.com/rss/search?q=%ED%95%9C%EA%B5%AD%EA%B2%BD%EC%A0%9C+%EC%A6%9D%EC%8B%9C+OR+%EC%BD%94%EC%8A%A4%ED%94%BC+when:1d&hl=ko&gl=KR&ceid=KR:ko", "limit": 3},
     {"category": "국내증시", "outlet": "매일경제", "url": "https://www.mk.co.kr/rss/50200011/", "limit": 3},
@@ -170,7 +170,7 @@ class CuratedStockReport(BaseModel):
         description="주가 등락 배경, 수급·실적·산업 모멘텀, 향후 투자 관전 포인트를 정리한 한국어 상세 등락 분석 단락 배열 (2~3개 단락)"
     )
     related_articles: list[CuratedRelatedArticle] = Field(
-        description="해당 종목의 최근 12시간 이내 등락 분석 근거가 된 핵심 관련 뉴스 0~5건 (12시간 이내 후보 기사가 없으면 빈 배열 [], 있으면 최대 5개)"
+        description="해당 종목의 집계 기간(최근 24시간, 월요일은 금~일 3일간) 이내 등락 분석 근거가 된 핵심 관련 뉴스 0~5건 (후보 기사가 없으면 빈 배열 [], 있으면 최대 5개)"
     )
 
 
@@ -691,19 +691,35 @@ def load_previous_briefing() -> dict:
     return {}
 
 
+def get_lookback_config(now_kst: datetime) -> tuple[int, str, str]:
+    """
+    평일(월~금) 06:00 KST 1일 1회 실행 기준 집계 기간 반환:
+    - 월요일(weekday == 0): 금요일 06:00 이후 3일간 (72시간, when:3d)
+    - 화~금요일(및 기타): 직전 24시간 (24시간, when:1d)
+    """
+    if now_kst.weekday() == 0:
+        return 72, "3d", "최근 3일간(금~일 72시간)"
+    return 24, "1d", "최근 24시간"
+
+
 def collect_candidates(
     feed_list: list[dict],
     cutoff_utc: datetime,
     excluded_links: set[str] | None = None,
     excluded_titles: set[str] | None = None,
+    when_param: str = "1d",
+    max_per_feed: int = 20,
 ) -> list[list]:
-    """직전 회차에 이미 노출된 기사를 제외하고 최근 12시간 이내(cutoff_utc 이후) 신규 기사만 수집"""
+    """직전 회차에 이미 노출된 기사를 제외하고 집계 기준 시각(cutoff_utc) 이후 신규 기사만 수집"""
     excluded_links = excluded_links or set()
     excluded_titles = excluded_titles or set()
     all_candidates = []
     for idx, feed in enumerate(feed_list):
-        print(f"[{idx}] Fetching {feed['category']} from {feed['outlet']}...")
-        parsed = parse_rss_feed(feed["url"])
+        feed_url = feed["url"]
+        if when_param != "1d" and "when:1d" in feed_url:
+            feed_url = feed_url.replace("when:1d", f"when:{when_param}")
+        print(f"[{idx}] Fetching {feed['category']} from {feed['outlet']} (when:{when_param})...")
+        parsed = parse_rss_feed(feed_url)
         recent_entries = []
 
         for entry in parsed.entries:
@@ -717,7 +733,7 @@ def collect_candidates(
             if dt >= cutoff_utc:
                 recent_entries.append(entry)
 
-        all_candidates.append(recent_entries[:20])
+        all_candidates.append(recent_entries[:max_per_feed])
     return all_candidates
 
 
@@ -732,16 +748,20 @@ def extract_outlet_from_google_title(raw_title: str, default_outlet: str = " 증
     return raw_title.strip(), default_outlet.strip()
 
 
-def collect_watchlist_candidates(watchlist: list[dict], cutoff_utc: datetime) -> list[list]:
-    """설정된 관심종목별 관련 뉴스를 Google News RSS에서 수집 (최근 12시간 이내 기사만 최대 5개 수집, 없으면 빈 배열)"""
+def collect_watchlist_candidates(
+    watchlist: list[dict],
+    cutoff_utc: datetime,
+    when_param: str = "1d",
+) -> list[list]:
+    """설정된 관심종목별 관련 뉴스를 Google News RSS에서 수집 (집계 기준 시각 이후 기사만 최대 5개 수집, 없으면 빈 배열)"""
     stock_entries_list = []
     for s_idx, stock in enumerate(watchlist):
         name = stock.get("name", "")
         symbol = stock.get("symbol", "")
         query = stock.get("query") or f"{name} 주가 OR 실적"
-        encoded_q = urllib.parse.quote(f"{query} when:1d")
+        encoded_q = urllib.parse.quote(f"{query} when:{when_param}")
         rss_url = f"https://news.google.com/rss/search?q={encoded_q}&hl=ko&gl=KR&ceid=KR:ko"
-        print(f"[Watchlist {s_idx}] Fetching news for {name} ({symbol})...")
+        print(f"[Watchlist {s_idx}] Fetching news for {name} ({symbol}, when:{when_param})...")
         parsed = feedparser.parse(rss_url)
         recent_entries = []
 
@@ -757,9 +777,19 @@ def collect_watchlist_candidates(watchlist: list[dict], cutoff_utc: datetime) ->
     return stock_entries_list
 
 
-def fetch_all_briefing_data(watchlist: list[dict]):
-    now_utc = datetime.now(pytz.utc)
-    cutoff_12h = now_utc - timedelta(hours=12)
+def fetch_all_briefing_data(watchlist: list[dict], now_kst: datetime | None = None):
+    kst = pytz.timezone("Asia/Seoul")
+    now_kst = now_kst or datetime.now(kst)
+    now_utc = now_kst.astimezone(pytz.utc)
+    lookback_hours, when_param, window_label = get_lookback_config(now_kst)
+    cutoff_utc = now_utc - timedelta(hours=lookback_hours)
+    max_per_feed = 25 if lookback_hours >= 72 else 20
+
+    print(
+        f"[Schedule] Running daily weekday briefing | KST={now_kst.strftime('%Y-%m-%d %H:%M (%a)')} "
+        f"| Lookback={lookback_hours}h ({window_label}, when:{when_param}) "
+        f"| CutoffUTC={cutoff_utc.strftime('%Y-%m-%d %H:%M UTC')}"
+    )
 
     # 0. 직전 회차 데이터 로드 (중복 제외 및 캐시 재활용)
     prev_data = load_previous_briefing()
@@ -798,10 +828,14 @@ def fetch_all_briefing_data(watchlist: list[dict]):
     )
 
     # 1. 일반 뉴스 & 증시 뉴스(직전 회차 중복 제외 신규만) & 관심종목 뉴스 후보군 적재
-    news_candidates = collect_candidates(RSS_FEEDS, cutoff_12h, prev_main_stock_links, prev_main_stock_titles)
-    stock_candidates = collect_candidates(STOCK_RSS_FEEDS, cutoff_12h, prev_main_stock_links, prev_main_stock_titles)
+    news_candidates = collect_candidates(
+        RSS_FEEDS, cutoff_utc, prev_main_stock_links, prev_main_stock_titles, when_param=when_param, max_per_feed=max_per_feed
+    )
+    stock_candidates = collect_candidates(
+        STOCK_RSS_FEEDS, cutoff_utc, prev_main_stock_links, prev_main_stock_titles, when_param=when_param, max_per_feed=max_per_feed
+    )
     watchlist_quotes = [fetch_watchlist_quote(s) for s in watchlist]
-    watchlist_candidates = collect_watchlist_candidates(watchlist, cutoff_12h)
+    watchlist_candidates = collect_watchlist_candidates(watchlist, cutoff_utc, when_param=when_param)
 
     # 관심종목별 후보 기사 캐시 매칭 및 종목 리포트 통째 캐시 재사용 여부 판별 (방안 ②)
     reused_stock_indices: set[int] = set()
@@ -818,7 +852,7 @@ def fetch_all_briefing_data(watchlist: list[dict]):
             clean_orig_title, _ = extract_outlet_from_google_title(getattr(entry, "title", ""))
             cached_art = prev_related_by_link.get(e_link) or prev_related_by_title.get(clean_orig_title)
             entry_caches.append(cached_art)
-            if not cached_art and parse_entry_datetime(entry) >= cutoff_12h:
+            if not cached_art and parse_entry_datetime(entry) >= cutoff_utc:
                 new_recent_count += 1
 
         watchlist_entry_cache.append(entry_caches)
@@ -832,29 +866,35 @@ def fetch_all_briefing_data(watchlist: list[dict]):
             reused_stock_indices.add(s_idx)
 
     print(
-        f"[Cache] Watchlist stocks reusing full report (unchanged quote & no new 12h news): "
+        f"[Cache] Watchlist stocks reusing full report (unchanged quote & no new {lookback_hours}h news): "
         f"{len(reused_stock_indices)} / {len(watchlist)}"
     )
 
-    # 2. 단 1회의 Gemini API 호출을 위한 통합 프롬프트 구성 (출력 토큰 최적화 ①·②·③ 및 최근 12시간 이내 엄격 제한 반영)
+    # 2. 단 1회의 Gemini API 호출을 위한 통합 프롬프트 구성 (출력 토큰 최적화 ①·②·③ 및 집계 기간 엄격 제한 반영)
+    weekend_hint = (
+        "오늘은 월요일 조간 브리핑입니다. 금요일 아침 6시 이후부터 주말(토·일)까지 3일간 발생한 핵심 뉴스와 이슈를 빠짐없이 고르게 반영하십시오."
+        if lookback_hours >= 72
+        else "직전 24시간 동안 발생한 핵심 뉴스와 시장 이슈를 빠짐없이 반영하십시오."
+    )
     prompt_lines = [
         "당신은 글로벌 뉴스 매거진 및 증시 브리핑 편집장입니다.",
-        f"현재 기준 시각(UTC): {now_utc.strftime('%Y-%m-%d %H:%M UTC')} | 집계 허용 기준 시각(최근 12시간 이내): {cutoff_12h.strftime('%Y-%m-%d %H:%M UTC')} 이후",
-        "아래에는 (A) 최근 12시간 이내 발행된 일반 매거진 신규 뉴스 후보군, (B) 최근 12시간 이내 발행된 국내외 증시 신규 뉴스 후보군, (C) 사용자 관심종목별 시세 및 최근 12시간 이내 뉴스 후보군이 주어집니다.",
+        f"현재 기준 시각(UTC): {now_utc.strftime('%Y-%m-%d %H:%M UTC')} | 집계 허용 기준 시각({window_label}): {cutoff_utc.strftime('%Y-%m-%d %H:%M UTC')} 이후",
+        weekend_hint,
+        f"아래에는 (A) {window_label} 발행된 일반 매거진 신규 뉴스 후보군, (B) {window_label} 발행된 국내외 증시 신규 뉴스 후보군, (C) 사용자 관심종목별 시세 및 {window_label} 뉴스 후보군이 주어집니다.",
         "단 한 번의 응답으로 모든 섹션을 엄선·분석하여 JSON(all_curated_articles, stock_reports)으로 반환하십시오.\n",
-        "[작성 규칙 - all_curated_articles (출력 토큰 절약 및 최근 12시간 이내 뉴스 엄선 필수)]",
-        f"0. 반드시 최근 12시간 이내({cutoff_12h.strftime('%Y-%m-%d %H:%M UTC')} 이후)에 발행된 최신 뉴스만 엄선하여 집계하십시오. 12시간이 지난 과거 기사나 이미 지나간 옛날 이슈는 절대 선택하지 마십시오.",
+        f"[작성 규칙 - all_curated_articles (출력 토큰 절약 및 {window_label} 뉴스 엄선 필수)]",
+        f"0. 반드시 {window_label}({cutoff_utc.strftime('%Y-%m-%d %H:%M UTC')} 이후)에 발행된 최신 뉴스만 엄선하여 집계하십시오. 기준 시각 이전의 과거 기사나 이미 지나간 옛날 이슈는 절대 선택하지 마십시오.",
         "1. feed_type은 일반 뉴스면 'news', 증시 뉴스면 'stock'으로 지정하십시오.",
         "2. translated_title은 모바일 화면에서 반드시 '한 줄(공백 포함 18~22자 이내)'로 표시될 수 있도록 핵심만 압축한 100% 한국어 헤드라인으로 작성하십시오.",
         "3. summary_lines는 메인 웹진 지면에 노출될 핵심 3줄 요약(문장 3개 배열)입니다.",
         "4. body_paragraphs 작성 규칙 (토큰 절약): 피드 헤더에 [해외외신]으로 표시된 해외 영문/일문 기사만 한국어 뉴스 기사체 본문(3~4단락)으로 작성하고, [국내언론]으로 표시된 한국어 기사는 원문 스크래핑 본문을 사용하므로 body_paragraphs를 반드시 빈 배열 [] 로 반환하십시오.",
         "5. 증시 뉴스(feed_type='stock')는 signal을 'BULL'(호재) 또는 'BEAR'(악재)로 분류하고, signal_label에 '호재 · AI 반도체', '악재 · 이차전지'처럼 직관적인 라벨을 부여하십시오. (일반 뉴스는 signal='', signal_label='')\n",
-        "[작성 규칙 - stock_reports (관심종목 등락 분석 리포트 및 최근 12시간 관련 뉴스 0~5건)]",
+        f"[작성 규칙 - stock_reports (관심종목 등락 분석 리포트 및 {window_label} 관련 뉴스 0~5건)]",
         "1. 아래 (C) 섹션에 나열된 관심종목(stock_index, symbol)마다 현재 주가 등락률과 후보 뉴스들을 종합 분석하여 stock_reports 배열에 작성하십시오.",
         "2. analysis_headline은 해당 종목의 당일 등락 원인과 핵심 모멘텀을 한 줄(22~32자 이내)로 명확히 요약한 한국어 제목입니다.",
         "3. key_points는 주가 등락을 이끈 핵심 요인 3가지를 한국어 문장 3개로 정리한 배열입니다.",
         "4. analysis_paragraphs는 주가 등락 배경, 수급·실적·산업 동향, 향후 관전 포인트를 깊이 있게 서술한 2~3개 한국어 단락 배열입니다.",
-        f"5. related_articles는 최근 12시간 이내({cutoff_12h.strftime('%Y-%m-%d %H:%M UTC')} 이후) 발행된 후보 기사 중에서만 최대 5개(0~5건)를 선별하십시오. 후보 기사가 0건이면 빈 배열 [] 로 반환하고, 억지로 개수를 채우려고 12시간이 지난 오래된 기사를 포함하지 마십시오.",
+        f"5. related_articles는 {window_label}({cutoff_utc.strftime('%Y-%m-%d %H:%M UTC')} 이후) 발행된 후보 기사 중에서만 최대 5개(0~5건)를 선별하십시오. 후보 기사가 0건이면 빈 배열 [] 로 반환하고, 억지로 개수를 채우려고 기준 시각이 지난 오래된 기사를 포함하지 마십시오.",
         "   - 또한 주가가 상승(+)한 종목은 상승 동력이 된 호재('BULL', '호재 · 종목명') 기사를 우선 선별하고, 하락(-)한 종목은 하락 원인이 된 악재('BEAR', '악재 · 종목명') 기사를 우선 선별하되 각 기사의 실제 논조에 맞게 signal과 signal_label을 정확히 지정하십시오.",
         "   - [신규] 기사를 선택한 경우: article_id, translated_title, summary_lines(3문장), body_paragraphs(3~4단락), signal, signal_label을 모두 작성하십시오.",
         "   - [캐시됨] 기사를 선택한 경우: 이미 이전 브리핑에 본문과 요약이 저장되어 있으므로 article_id만 지정하고 translated_title='', summary_lines=[], body_paragraphs=[], signal='', signal_label='' 로 비워서 출력 토큰을 절약하십시오.\n",
@@ -1003,11 +1043,11 @@ def fetch_all_briefing_data(watchlist: list[dict]):
                     entry_caches = watchlist_entry_cache[s_idx]
                     fundamentals = fetch_stock_fundamentals(watchlist[s_idx], q_info["value"], entries)
 
-                    # 방안 ②: 주가 및 신규 뉴스 변동이 없어 통째로 캐시 재사용하는 종목 (단, 관련 뉴스는 최근 12시간 이내 기사만 유지)
+                    # 방안 ②: 주가 및 신규 뉴스 변동이 없어 통째로 캐시 재사용하는 종목 (단, 관련 뉴스는 집계 기간 이내 기사만 유지)
                     if s_idx in reused_stock_indices:
                         prev_rep = prev_reports_by_symbol[q_info["symbol"].upper()]
                         reused_rel_list = []
-                        cutoff_iso = cutoff_12h.isoformat()
+                        cutoff_iso = cutoff_utc.isoformat()
                         for prev_rel in prev_rep.get("related_articles", []):
                             if (prev_rel.get("pub_date") or "") >= cutoff_iso:
                                 copied_rel = dict(prev_rel)
@@ -1212,7 +1252,7 @@ def fetch_all_briefing_data(watchlist: list[dict]):
                 "key_points": [a["title"] for a in related_articles_out[:3]] or [f"{q_info['name']} 최근 시장 수급 및 기술적 흐름 점검"],
                 "analysis_paragraphs": [
                     f"{q_info['name']}({q_info['symbol']}) 주가는 최근 거래에서 {q_info['value']}({q_info['change']})을 기록하며 시장의 주목을 받고 있습니다.",
-                    "직전 12시간 동안 보도된 주요 언론 기사와 업황 모멘텀을 종합할 때, 실적 가이던스 및 글로벌 매크로 변수에 따른 기관·외국인 수급 변화가 핵심 동력으로 작용하고 있습니다.",
+                    f"{window_label} 동안 보도된 주요 언론 기사와 업황 모멘텀을 종합할 때, 실적 가이던스 및 글로벌 매크로 변수에 따른 기관·외국인 수급 변화가 핵심 동력으로 작용하고 있습니다.",
                 ],
                 "fundamentals": fundamentals,
                 "related_articles": related_articles_out,
@@ -1231,7 +1271,7 @@ if __name__ == "__main__":
 
     watchlist = load_watchlist()
     market_tickers = fetch_market_tickers()
-    news_articles, stock_articles, stock_reports = fetch_all_briefing_data(watchlist)
+    news_articles, stock_articles, stock_reports = fetch_all_briefing_data(watchlist, now_kst)
 
     now_utc_iso = datetime.now(pytz.utc).isoformat()
     output = {

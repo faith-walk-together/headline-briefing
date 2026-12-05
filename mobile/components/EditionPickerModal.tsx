@@ -74,7 +74,7 @@ export function EditionPickerModal({
                 브리핑 회차 선택
               </Text>
               <Text style={[styles.subtitle, { color: subtextColor }]}>
-                매일 07:00(AM) · 19:00(PM) 발행본 아카이브
+                평일(월~금) 06:00 발행본 아카이브
               </Text>
             </View>
             <TouchableOpacity

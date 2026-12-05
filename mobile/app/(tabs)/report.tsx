@@ -339,7 +339,7 @@ export default function ReportScreen() {
               ? matchedArticles.slice(0, 3).map((m) => m.title)
               : [
                   `${w.name}(${w.symbol}) 종목이 관심 종목에 등록되었습니다.`,
-                  '다음 파이프라인(07:00 / 19:00 KST) 실행 시 전용 AI 등락 분석과 뉴스가 정밀 수집됩니다.',
+                  '다음 파이프라인(평일 06:00 KST) 실행 시 전용 AI 등락 분석과 뉴스가 정밀 수집됩니다.',
                   '하단 관련 브리핑 뉴스를 탭하면 상세 본문 팝업을 바로 확인하실 수 있습니다.',
                 ],
           analysis_paragraphs: [
@@ -947,7 +947,7 @@ export default function ReportScreen() {
                     ]}
                   >
                     <Text style={[styles.relatedOutletText, { color: subtextColor }]}>
-                      최근 12시간 이내 보도된 관련 주요 뉴스가 없습니다. 상단 날짜 버튼에서 이전 브리핑 회차를 조회하실 수 있습니다.
+                      최근 브리핑 기간 내 보도된 관련 주요 뉴스가 없습니다. 상단 날짜 버튼에서 이전 브리핑 회차를 조회하실 수 있습니다.
                     </Text>
                   </View>
                 ) : (
