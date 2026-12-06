@@ -1,6 +1,15 @@
 {
   "editions": [
     {
+      "id": "26-12-07-AM",
+      "edition": "26-12-07 AM",
+      "last_updated": "2026-12-06T21:12:47.772765+00:00",
+      "file": "archive/26-12-07-AM.json",
+      "article_count": 46,
+      "stock_count": 20,
+      "report_count": 15
+    },
+    {
       "id": "26-12-05-AM",
       "edition": "26-12-05 AM",
       "last_updated": "2026-12-04T21:10:56.993606+00:00",
